@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PS4 Pro Kern R/W</title>
+<style>
+  *{-webkit-box-sizing:border-box;box-sizing:border-box}
+  html,body{margin:0;height:100%;background:#0c1118;color:#eef3f7;
+    font:18px/1.55 Arial,sans-serif;-webkit-user-select:none;user-select:none}
+  #state,#out{display:none!important}
+  main{height:100%;display:-webkit-box;display:-webkit-flex;display:flex;
+    -webkit-box-orient:vertical;-webkit-flex-direction:column;flex-direction:column;
+    -webkit-box-pack:center;-webkit-justify-content:center;justify-content:center;
+    -webkit-box-align:center;-webkit-align-items:center;align-items:center;padding:20px}
+  h1{margin:0;font-size:34px;letter-spacing:1px;font-weight:bold}
+  #henbtn,#goldbtn{margin-top:22px;width:70vw;max-width:420px;padding:24px 12px;
+    border:1px solid #3f7d69;border-radius:14px;background:#101a20;
+    font-size:38px;font-weight:bold;letter-spacing:3px}
+  #henbtn{color:#65e6b3}
+  #goldbtn{color:#e6c565;border-color:#7d6f3f}
+  #henbtn:focus{outline:3px solid #65e6b3}
+  #goldbtn:focus{outline:3px solid #e6c565}
+  #henbtn[disabled],#goldbtn[disabled]{color:#9aa6b2;border-color:#39454f}
+  #henbtn.done,#goldbtn.done{color:#62e28e;border-color:#2f8151}
+  #henbtn.bad,#goldbtn.bad{color:#ff756d;border-color:#7a3834}
+  #rail{width:70vw;max-width:420px;height:5px;margin-top:22px;background:#1b242c;
+    border-radius:3px;overflow:hidden}
+  #fill{height:100%;width:0;background:#65e6b3;-webkit-transition:width .3s;transition:width .3s}
+  #fill.done{background:#62e28e} #fill.bad{background:#ff756d}
+  #gostat{margin-top:14px;min-height:22px;color:#6d7b88;
+    font:13px/1.5 Consolas,monospace;direction:ltr;text-align:center}
+  #gostat.ok{color:#62e28e} #gostat.bad{color:#ff756d}
+</style>
+</head>
+<body>
+<div id="state"></div><div id="out"></div>
+<main>
+  <h1>PS4 Pro Kern R/W by ItsSploited</h1>
+  <button id="henbtn" disabled>WAIT</button>
+  <button id="goldbtn" disabled>WAIT</button>
+  <div id="rail"><div id="fill"></div></div>
+  <div id="gostat"></div>
+</main>
+
+<script>
+/* ES5 ONLY on purpose: this runs before anything else on the console.
+   ---------------------------------------------------------------------
+   THE ADDRESS BAR.
+   The bootstrap reads its settings out of location.search, and it is never
+   edited here, so they have to be in the URL when the module loads:
+     chain_afunix.js  repl, verbose, h1, primattempts
+     core.js          slots          <- 5000000 is MEASURED; 500000 gives
+                                        source-covered=false and ADDROF-FAIL
+   They are therefore pushed in with history.replaceState -- no navigation,
+   no second page load -- and taken straight back out again the moment the
+   console's own REPL is up. Waiting for the REPL is not a guess: it only
+   comes up after the whole primitive is built, so every one of those reads
+   is long past by then. (`auto` is NOT read by anything in the chain; the
+   old 14.02 page invented it for its own redirect, which is why there is no
+   redirect here at all.)
+
+   THE PRO DMEM PATH (both HEN and GOLDHEN buttons). model=pro +
+   pro_dmem_manual=1 arm the PS4 Pro DMEM lane inside stages/01_fire_bh.js:
+   occupied blocks of the q=0x41 prime window are owner-queried, a confirm
+   dialog names the range, and the smallest 12-block window (max 768 KiB)
+   is released before the classic fire runs. __gr1404Query keeps the params
+   after __cleanBar() wipes the bar, and __gr1404Log forwards the stage's
+   AA* lines to /t so they reach the log. */
+(function(){
+  var Q = "h1=1&repl=1&verbose=1&slots=5000000&primattempts=3&model=pro&pro_dmem_manual=1";
+  var BARE = location.pathname;
+  function set(q){
+    try{ history.replaceState(null, "", q ? (BARE + "?" + q) : BARE); }catch(e){}
+  }
+  if(location.search.indexOf("slots=")<0) set(Q);
+  window.__gr1404Query = Q;
+  window.__gr1404Log = function(tag, detail){
+    try{
+      var x = new XMLHttpRequest();
+      x.open("POST", "/t", false);
+      x.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
+      x.send("tag=" + encodeURIComponent(tag)
+           + "&detail=" + encodeURIComponent(String(detail == null ? "" : detail)));
+    }catch(e){}
+  };
+  window.__cleanBar = function(){ set(""); };
+})();
+</script>
+
+<script>
+(function(){
+  var hb=document.getElementById("henbtn"),gb=document.getElementById("goldbtn"),
+      s=document.getElementById("gostat"),f=document.getElementById("fill"),
+      armed=false,pressed=false;
+
+  function get(u,cb){
+    var x=new XMLHttpRequest();
+    x.open("GET",u+(u.indexOf("?")<0?"?":"&")+"_="+(+new Date()),true);
+    x.onreadystatechange=function(){
+      if(x.readyState!==4)return;
+      var j=null;try{j=JSON.parse(x.responseText);}catch(e){}
+      cb(x.status,j);
+    };
+    try{x.send(null);}catch(e){cb(0,null);}
+  }
+
+  /* ARMING. Not pressable until the console's own REPL is long-polling
+     GET /cmd -- that is what executes the stages, so arming on anything
+     else would queue work nothing is listening for. */
+  var waited=0,arm=setInterval(function(){
+    waited+=1000;
+    get("/jbstat",function(st,j){
+      if(j&&j.page_alive&&!armed&&!pressed){
+        armed=true;clearInterval(arm);
+        if(window.__cleanBar)window.__cleanBar();   /* settings are read; tidy up */
+        hb.disabled=false;hb.textContent="HEN";
+        gb.disabled=false;gb.textContent="GOLDHEN";s.textContent="";
+        try{hb.focus();}catch(e){}
+      }
+    });
+    if(waited>240000&&!armed){
+      clearInterval(arm);hb.className="bad";gb.className="bad";s.className="bad";
+      s.textContent="primitive did not come up - cold boot and reload";
+    }
+  },1000);
+
+  /* One run per boot: pressing either button locks both, and the server
+     refuses a second run in the same boot anyway. HEN loads
+     patches/hen_1404_v2.bin, GOLDHEN loads bin/goldhen_b19.bin -- same
+     kernel chain, same loader, payload chosen by /jb?payload=... */
+  function run(btn,kind){
+    if(btn.disabled||pressed)return;
+    pressed=true;
+    hb.disabled=true;gb.disabled=true;
+    btn.textContent="RUN";
+    s.className="";s.textContent="";
+    get("/jb?payload="+kind,function(st,j){
+      if(!j||!j.ok){
+        btn.className="bad";s.className="bad";
+        s.textContent=(j&&j.why)||("http "+st);
+        return;
+      }
+      var poll=setInterval(function(){
+        get("/jbstat",function(st2,k){
+          if(!k)return;
+          var tot=k.total||7;
+          f.style.width=Math.round((k.step||0)/tot*100)+"%";
+          if(k.state==="running"){
+            btn.textContent="RUN "+(k.step||0)+"/"+tot;
+            s.textContent=k.phase||"";
+          }else if(k.state==="done"){
+            clearInterval(poll);
+            f.className="done";f.style.width="100%";
+            btn.className="done";btn.textContent="DONE";
+            s.className="ok";s.textContent=(k.payload||kind)+" launched";
+          }else if(k.state==="failed"){
+            clearInterval(poll);
+            f.className="bad";btn.className="bad";btn.textContent="STOP";
+            s.className="bad";s.textContent=k.err||"stopped";
+          }
+        });
+      },1000);
+    });
+  }
+  hb.onclick=function(){run(hb,"hen");};
+  gb.onclick=function(){run(gb,"goldhen");};
+})();
+</script>
+
+<script>
+(function(){
+  var m=document.createElement("script");m.type="module";
+  m.src="./chain_afunix.js?v=fw1404-jb3";document.body.appendChild(m);
+})();
+</script>
+</body>
+</html>
