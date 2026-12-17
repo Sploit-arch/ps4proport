@@ -18767,6 +18767,34 @@ function makeRpc(worker) {
                 + " | rOpen(n) rSpray(lo,hi) rFree() reclaimLeak(id,spin,lo,hi)"
                 + " | UDP512 DEVICE-CONFIRMED/NORMAL-GROOM-NOT-UAF: u512Open(n) u512Spray(len,lo,hi)"
                 + " u512Hole(start,step) u512Status() u512Close()");
+            // ---- in-page eval hook (static hosting, GitHub Pages) -----------
+            // serve_1404.py pushes commands over /cmd; a static host has no
+            // such endpoint and answers 404. Expose the same eval inside this
+            // closure as window.__gr1404Eval so the page itself can run the
+            // seven gated steps, and tell the two hosts apart by /jbstat
+            // answering JSON (serve_1404.py always does; a static 404 does
+            // not). __gr1404ReplUp arms the page's buttons in static mode,
+            // the way page_alive arms them in server mode.
+            window.__gr1404Eval = async function (code) {
+                let out;
+                try { out = eval(code); if (out && typeof out.then === "function") out = await out; }
+                catch (e) { out = "ERR:" + (e && e.message ? e.message : e); }
+                return out;
+            };
+            let __serverMode = false;
+            try {
+                const st = await xhr("GET", "/jbstat", null);
+                if (st.s === 200) {
+                    try { const j = JSON.parse(st.t); if (j && typeof j === "object") __serverMode = true; }
+                    catch (e) { }
+                }
+            } catch (e) { }
+            window.__gr1404ReplUp = true;
+            if (!__serverMode) {
+                // Static hosting: park here so the module never unwinds the
+                // primitive; the page drives __gr1404Eval() instead.
+                await new Promise(function () { });
+            }
             for (;;) {
                 const c = await xhr("GET", "/cmd", null);
                 if (c.s !== 200 || !c.t) continue;

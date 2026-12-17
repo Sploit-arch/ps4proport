@@ -10,6 +10,11 @@ the payload profile differs.
 then on the PS4 browser open `http://<this-pc>:1992/index.html`, wait for the
 buttons to arm (**HEN** / **GOLDHEN**), and press the one you want.
 
+The same page also runs from **static hosting** (GitHub Pages,
+`https://sploit-arch.github.io/ps4proport/`): there is no server, so the page
+itself sends the seven commands into the live primitive and gates the answers.
+See "Static hosting" below.
+
 On a PS4 Pro, step 1 pauses on a `window.confirm` dialog ("GOLDHEN — MANUAL
 DMEM TEST, PS4 PRO 14.04") and releases 12 ownerless DMEM blocks in the
 q=0x41 window after you accept. Cancel releases nothing and the run stops at
@@ -44,14 +49,23 @@ and steps 3-7 are never sent, so the loader is never even defined. The happy
 path was verified the same way: all 7 gates present, `JB-DONE`, and a second
 press refused with `already done`.
 
+The static in-page runner was exercised the same way against a fake console
+over a plain `http.server` (so every `/jbstat` really 404s): the happy path
+arms, sends the seven commands in order and ends `DONE` / `GOLDHEN launched`;
+with step 2 poisoned it stops at
+
+    step 2 (safe-exit gate): the console's answer lacks "verdict":"SAFE-TO-DIE" -- {"safe":true,"verdict":"NOT-SAFE"}
+
+and only steps 1-2 ever reach the console's eval hook.
+
 ## Why it is wired through the server and not into the bootstrap
 
-`chain_afunix.js` here is the **byte-identical** copy that ran the 14.04 chain
-on hardware. It long-polls `GET /cmd`, evals what it gets with the exploit
-primitive in scope, and POSTs the answer to `/result` - and `/cmd` already
-refuses to hand out a second command while one is in flight. So a run is just
-"push a stage, wait for its result, check its gate, push the next", which the
-server does in `jb_thread()`.
+`chain_afunix.js` here is the 14.04 bootstrap that ran the chain on hardware:
+it long-polls `GET /cmd`, evals what it gets with the exploit primitive in
+scope, and POSTs the answer to `/result` - and `/cmd` already refuses to hand
+out a second command while one is in flight. So a run is just "push a stage,
+wait for its result, check its gate, push the next", which the server does in
+`jb_thread()`.
 
 The 14.02 package did this differently: its `chain_afunix.js` carries a
 `window.__RUN` hook that fetches `/auto1400.js`. **That hook does not exist in
@@ -61,6 +75,37 @@ bootstrap*. Driving it from the server needs no edit to it at all.
 The button arms only once `GET /jbstat` reports `page_alive` - i.e. once the
 console's own REPL is long-polling `/cmd`. Arming on anything else would queue
 work that nothing is listening for.
+
+## Static hosting (GitHub Pages)
+
+A static host has no `/cmd`, no `/result`, no `/jbstat` - everything 404s. The
+page therefore carries an in-page runner: the same seven commands, same order,
+same gates, sent straight into the live primitive.
+
+For that, `chain_afunix.js` gained one hook, placed exactly at the REPL entry
+(after `mark("REPL", "UP. SAFE: ...")`, where the `/cmd` loop used to be the
+only continuation):
+
+- `window.__gr1404Eval(code)` - the same `eval` the `/cmd` loop does, inside
+  the same closure, so `p`, `callAddr`, `libkernelBase`, `off`, `alloc`,
+  `int64` are in scope for the eval'd stage.
+- `window.__gr1404ReplUp = true` - the REPL is up (the static twin of
+  `page_alive`; the buttons arm on it).
+- One startup probe tells the hosts apart: `GET /jbstat` answering JSON means
+  `serve_1404.py` is there (server mode, `/cmd` long-poll, identical to
+  before); a 404 means static hosting, and the module parks on a never-settling
+  promise so it never unwinds the primitive.
+
+The page polls `/jbstat` once per second. A JSON answer means server mode and
+the old `/jb` + `/jbstat` flow runs unchanged. A non-JSON 404 switches to
+static mode: the buttons arm when `__gr1404ReplUp` is true, and a press runs
+`runStatic()` - it fetches `stages/01_fire_bh.js` (wrapped with the same
+compact-summary IIFE the server uses), evals it via `__gr1404Eval`, checks the
+gate text against the returned value (unwrapping JSON string layers exactly
+like the server's `jb_cands`), then sends steps 2-7 as literals:
+`{safe:...,verdict:...}`, `stages/02_hen_def.js`, `H4.load('<kind>')`,
+`H4.mapit()`, `H4.check()`, `H4.go('LAUNCH')`. A failed gate stops the run
+before the next step is sent.
 
 ## Step 1, the part that was hard
 
@@ -88,8 +133,8 @@ and `blockpool_create` (`82628050`), not assumed.
 
 | file | bytes | sha256 (first 16) | origin |
 |------|-------|-------------------|--------|
-| `index.html` / `h.html` | 7521 | `e9d700642a8df4ce` | new; ES5 only, HEN + GOLDHEN buttons |
-| `chain_afunix.js` | 1239689 | `6382c9490bea8a58` | verbatim from `zrm`, ran on 14.04 |
+| `index.html` / `h.html` | 12764 | `7951a22e70b45f5a` | new; ES5 only, HEN + GOLDHEN buttons, static in-page runner |
+| `chain_afunix.js` | 1241227 | `8d558aa3f3cb406d` | the zrm 14.04 chain + in-page eval hook at the REPL |
 | `int64.js` | 2787 | `a79a3334a3f2c75b` | verbatim |
 | `mem.js` | 28202 | `4a1b688e8061372b` | verbatim |
 | `rpc_worker.js` | 6534 | `b3b0e3ee54284764` | verbatim |
@@ -106,7 +151,9 @@ English), the page carries the HEN and GOLDHEN buttons and the Pro query
 params, the server passes the pressed payload to `H4.load('hen')` or
 `H4.load('goldhen')`, and it wraps step 1 so the console answers with a
 compact gate summary (`"JLE":true`, `"bad":0,"sy_call":true`) instead of the
-whole RA tree. Hash the files before a run; this table is a snapshot, not a
+whole RA tree. `chain_afunix.js` is the zrm bootstrap with one addition - the
+`__gr1404Eval` / `__gr1404ReplUp` hook at the REPL entry (see "Static
+hosting"). Hash the files before a run; this table is a snapshot, not a
 live check.
 
 The HEN blob's full sha256 is
@@ -132,8 +179,9 @@ chosen blob (16 gates for `hen`, 10 for `goldhen`).
 
 ## What is NOT claimed here
 
-The buttons themselves have been exercised against a **fake console** (both
-payload paths, the happy path and a forced gate failure), not yet against the
-PS4 - the seven commands they send are exactly the ones that succeeded on
-hardware, but the *buttons* have not driven a real run. The first real press
-is the test.
+The buttons have been exercised against a **fake console** in both hosting
+modes - server mode (`serve_1404.py`, both payload paths, the happy path and a
+forced gate failure) and the static in-page runner (plain `http.server`, all
+`/jbstat` 404s) - but not yet against the PS4. The seven commands they send
+are exactly the ones that succeeded on hardware; the *buttons* have not driven
+a real run yet. The first real press is the test.
